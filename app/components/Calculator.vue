@@ -14,10 +14,10 @@ type Ranges = {
 // ---------------------------
 // Slider values (yours)
 // ---------------------------
-const mpg = ref(25.0);
-const milesPerKwh = ref(3.5);
-const pricePerKwh = ref(0.15);
-const pricePerGallon = ref(3.5);
+const mpg = ref(33.3);
+const milesPerKwh = ref(3.0);
+const pricePerKwh = ref(0.4);
+const pricePerGallon = ref(3.75);
 const chargingEfficiency = ref(90); // percent 0–100
 const milesToGo = ref(100);
 
@@ -25,30 +25,78 @@ const milesToGo = ref(100);
 // Ranges (with defaults)
 // ---------------------------
 const DEFAULT_RANGES: Ranges = {
-  mpg: { min: 0.1, max: 100, step: 0.1 },
-  milesPerKwh: { min: 0.1, max: 100, step: 0.1 },
+  mpg: { min: 10, max: 70, step: 0.1 },
+  milesPerKwh: { min: 0.5, max: 10, step: 0.1 },
   pricePerKwh: { min: 0.01, max: 2.0, step: 0.01 },
-  pricePerGallon: { min: 0.01, max: 15.0, step: 0.01 },
-  chargingEfficiency: { min: 0.01, max: 100, step: 0.01 },
-  milesToGo: { min: 1, max: 1000, step: 1 },
+  pricePerGallon: { min: 1.0, max: 10, step: 0.01 },
+  chargingEfficiency: { min: 50, max: 100, step: 0.01 },
+  milesToGo: { min: 1, max: 100, step: 1 },
 };
-
 const ranges = ref<Ranges>({ ...DEFAULT_RANGES });
 
 // ---------------------------
-// Computed costs (yours)
+// Formatting helpers for titles
+// ---------------------------
+function decimalsFromStep(step: number) {
+  const s = step.toString();
+  const i = s.indexOf(".");
+  return i === -1 ? 0 : s.length - i - 1;
+}
+function fmtByStep(value: number, step: number) {
+  return value.toFixed(decimalsFromStep(step));
+}
+
+// ---------------------------
+// Computed costs
 // ---------------------------
 const costElectric = computed(() => {
   if (milesPerKwh.value <= 0 || chargingEfficiency.value <= 0) return 0;
   const kwhNeeded = milesToGo.value / milesPerKwh.value;
   return (kwhNeeded / (chargingEfficiency.value / 100.0)) * pricePerKwh.value;
 });
-
 const costGas = computed(() => {
   if (mpg.value <= 0) return 0;
   const gallonsNeeded = milesToGo.value / mpg.value;
   return gallonsNeeded * pricePerGallon.value;
 });
+
+// Which side is cheaper?
+const cheaperSide = computed<"electric" | "gas" | "tie">(() => {
+  if (Math.abs(costElectric.value - costGas.value) < 1e-9) return "tie";
+  return costElectric.value < costGas.value ? "electric" : "gas";
+});
+function amountClass(side: "electric" | "gas") {
+  return cheaperSide.value === side
+    ? "text-success font-weight-bold"
+    : "text-white";
+}
+
+// Centered % better/worse stats (unchanged)
+const isElectricCheaper = computed(() => costElectric.value < costGas.value);
+const pctElectricCheaper_vsGasCost = computed(
+  () =>
+    Math.round(
+      ((costGas.value - costElectric.value) / (costGas.value || 1)) * 10000
+    ) / 100
+);
+const pctGasMore_vsElectricCost = computed(
+  () =>
+    Math.round(
+      ((costGas.value - costElectric.value) / (costElectric.value || 1)) * 10000
+    ) / 100
+);
+const pctGasCheaper_vsElectricCost = computed(
+  () =>
+    Math.round(
+      ((costElectric.value - costGas.value) / (costElectric.value || 1)) * 10000
+    ) / 100
+);
+const pctElectricMore_vsGasCost = computed(
+  () =>
+    Math.round(
+      ((costElectric.value - costGas.value) / (costGas.value || 1)) * 10000
+    ) / 100
+);
 
 // ---------------------------
 // LocalStorage helpers
@@ -69,7 +117,6 @@ function saveToLocalStorage() {
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
 }
-
 function loadFromLocalStorage() {
   if (typeof window === "undefined") return;
   const raw = localStorage.getItem(STORAGE_KEY);
@@ -87,19 +134,14 @@ function loadFromLocalStorage() {
       chargingEfficiency.value = data.chargingEfficiency;
     if (typeof data.milesToGo === "number") milesToGo.value = data.milesToGo;
     if (data.ranges && typeof data.ranges === "object") {
-      ranges.value = {
-        ...DEFAULT_RANGES,
-        ...data.ranges,
-      };
+      ranges.value = { ...DEFAULT_RANGES, ...data.ranges };
     }
   } catch (e) {
     console.warn("Failed to load settings:", e);
   }
 }
 
-// ---------------------------
 // Debounced change handler
-// ---------------------------
 function onChanged() {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
@@ -108,12 +150,11 @@ function onChanged() {
   }, 1000);
 }
 
-// clamp any value to its range
+// Clamp values to ranges
 function clamp(val: number, r: Range) {
   if (Number.isNaN(val)) return r.min;
   return Math.min(r.max, Math.max(r.min, val));
 }
-
 function clampAllValuesToRanges() {
   mpg.value = clamp(mpg.value, ranges.value.mpg);
   milesPerKwh.value = clamp(milesPerKwh.value, ranges.value.milesPerKwh);
@@ -129,7 +170,7 @@ function clampAllValuesToRanges() {
   milesToGo.value = clamp(milesToGo.value, ranges.value.milesToGo);
 }
 
-// watch main values + ranges (deep) and save
+// Watch values + ranges and persist (debounced)
 watch(
   [
     mpg,
@@ -153,9 +194,7 @@ onMounted(() => {
   clampAllValuesToRanges();
 });
 
-// ---------------------------
-// Dialog state + helpers
-// ---------------------------
+// Dialog state (kept from before)
 const showConfigDialog = ref(false);
 function resetRangesToDefaults() {
   ranges.value = JSON.parse(JSON.stringify(DEFAULT_RANGES));
@@ -175,173 +214,241 @@ function resetRangesToDefaults() {
       </v-btn>
     </div>
 
-    <!-- MPG -->
-    <v-row class="compact-row" align="center">
-      <v-col cols="12" sm="9" md="10">
-        <v-slider
-          v-model="mpg"
-          :min="ranges.mpg.min"
-          :max="ranges.mpg.max"
-          :step="ranges.mpg.step"
-          label="MPG (excluding battery bonus)"
-          thumb-label="always"
-          density="compact"
-          hide-details
-          class="my-0"
-        />
-      </v-col>
-      <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
-        <v-text-field
-          v-model.number="mpg"
-          label="MPG"
-          type="number"
-          density="compact"
-          hide-details
-          class="num-input my-0"
-        />
-      </v-col>
-    </v-row>
+    <!-- Accordion: each panel shows current value in the title -->
+    <v-expansion-panels class="mb-4" :multiple="false">
+      <!-- MPG -->
+      <v-expansion-panel>
+        <template #title>
+          <div class="panel-title">
+            <span>MPG (excluding battery bonus)</span>
+            <v-chip size="small" color="primary" variant="tonal">
+              {{ fmtByStep(mpg, ranges.mpg.step) }}
+            </v-chip>
+          </div>
+        </template>
+        <template #text>
+          <v-row class="compact-row" align="center">
+            <v-col cols="12" sm="9" md="10">
+              <v-slider
+                v-model="mpg"
+                :min="ranges.mpg.min"
+                :max="ranges.mpg.max"
+                :step="ranges.mpg.step"
+                thumb-label="always"
+                density="compact"
+                hide-details
+                class="my-0"
+              />
+            </v-col>
+            <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
+              <v-text-field
+                v-model.number="mpg"
+                label="MPG"
+                type="number"
+                density="compact"
+                hide-details
+                class="num-input my-0"
+              />
+            </v-col>
+          </v-row>
+        </template>
+      </v-expansion-panel>
 
-    <!-- Miles per KWH -->
-    <v-row class="compact-row" align="center">
-      <v-col cols="12" sm="9" md="10">
-        <v-slider
-          v-model="milesPerKwh"
-          :min="ranges.milesPerKwh.min"
-          :max="ranges.milesPerKwh.max"
-          :step="ranges.milesPerKwh.step"
-          label="Miles per KWH"
-          thumb-label="always"
-          density="compact"
-          hide-details
-          class="my-0"
-        />
-      </v-col>
-      <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
-        <v-text-field
-          v-model.number="milesPerKwh"
-          label="mi/kWh"
-          type="number"
-          density="compact"
-          hide-details
-          class="num-input my-0"
-        />
-      </v-col>
-    </v-row>
+      <!-- Miles per kWh -->
+      <v-expansion-panel>
+        <template #title>
+          <div class="panel-title">
+            <span>Miles per kWh</span>
+            <v-chip size="small" color="primary" variant="tonal">
+              {{ fmtByStep(milesPerKwh, ranges.milesPerKwh.step) }}
+            </v-chip>
+          </div>
+        </template>
+        <template #text>
+          <v-row class="compact-row" align="center">
+            <v-col cols="12" sm="9" md="10">
+              <v-slider
+                v-model="milesPerKwh"
+                :min="ranges.milesPerKwh.min"
+                :max="ranges.milesPerKwh.max"
+                :step="ranges.milesPerKwh.step"
+                thumb-label="always"
+                density="compact"
+                hide-details
+                class="my-0"
+              />
+            </v-col>
+            <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
+              <v-text-field
+                v-model.number="milesPerKwh"
+                label="mi/kWh"
+                type="number"
+                density="compact"
+                hide-details
+                class="num-input my-0"
+              />
+            </v-col>
+          </v-row>
+        </template>
+      </v-expansion-panel>
 
-    <!-- Price per KWH -->
-    <v-row class="compact-row" align="center">
-      <v-col cols="12" sm="9" md="10">
-        <v-slider
-          v-model="pricePerKwh"
-          :min="ranges.pricePerKwh.min"
-          :max="ranges.pricePerKwh.max"
-          :step="ranges.pricePerKwh.step"
-          label="Price per KWH ($)"
-          thumb-label="always"
-          density="compact"
-          hide-details
-          class="my-0"
-        />
-      </v-col>
-      <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
-        <v-text-field
-          v-model.number="pricePerKwh"
-          label="$ / kWh"
-          type="number"
-          density="compact"
-          hide-details
-          class="num-input my-0"
-        />
-      </v-col>
-    </v-row>
+      <!-- Price per kWh -->
+      <v-expansion-panel>
+        <template #title>
+          <div class="panel-title">
+            <span>Price per kWh ($)</span>
+            <v-chip size="small" color="primary" variant="tonal">
+              {{ fmtByStep(pricePerKwh, ranges.pricePerKwh.step) }}
+            </v-chip>
+          </div>
+        </template>
+        <template #text>
+          <v-row class="compact-row" align="center">
+            <v-col cols="12" sm="9" md="10">
+              <v-slider
+                v-model="pricePerKwh"
+                :min="ranges.pricePerKwh.min"
+                :max="ranges.pricePerKwh.max"
+                :step="ranges.pricePerKwh.step"
+                thumb-label="always"
+                density="compact"
+                hide-details
+                class="my-0"
+              />
+            </v-col>
+            <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
+              <v-text-field
+                v-model.number="pricePerKwh"
+                label="$ / kWh"
+                type="number"
+                density="compact"
+                hide-details
+                class="num-input my-0"
+              />
+            </v-col>
+          </v-row>
+        </template>
+      </v-expansion-panel>
 
-    <!-- Price per gallon -->
-    <v-row class="compact-row" align="center">
-      <v-col cols="12" sm="9" md="10">
-        <v-slider
-          v-model="pricePerGallon"
-          :min="ranges.pricePerGallon.min"
-          :max="ranges.pricePerGallon.max"
-          :step="ranges.pricePerGallon.step"
-          label="Price per Gallon ($)"
-          thumb-label="always"
-          density="compact"
-          hide-details
-          class="my-0"
-        />
-      </v-col>
-      <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
-        <v-text-field
-          v-model.number="pricePerGallon"
-          label="$ / gal"
-          type="number"
-          density="compact"
-          hide-details
-          class="num-input my-0"
-        />
-      </v-col>
-    </v-row>
+      <!-- Price per gallon -->
+      <v-expansion-panel>
+        <template #title>
+          <div class="panel-title">
+            <span>Price per Gallon ($)</span>
+            <v-chip size="small" color="primary" variant="tonal">
+              {{ fmtByStep(pricePerGallon, ranges.pricePerGallon.step) }}
+            </v-chip>
+          </div>
+        </template>
+        <template #text>
+          <v-row class="compact-row" align="center">
+            <v-col cols="12" sm="9" md="10">
+              <v-slider
+                v-model="pricePerGallon"
+                :min="ranges.pricePerGallon.min"
+                :max="ranges.pricePerGallon.max"
+                :step="ranges.pricePerGallon.step"
+                thumb-label="always"
+                density="compact"
+                hide-details
+                class="my-0"
+              />
+            </v-col>
+            <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
+              <v-text-field
+                v-model.number="pricePerGallon"
+                label="$ / gal"
+                type="number"
+                density="compact"
+                hide-details
+                class="num-input my-0"
+              />
+            </v-col>
+          </v-row>
+        </template>
+      </v-expansion-panel>
 
-    <!-- Charging efficiency -->
-    <v-row class="compact-row" align="center">
-      <v-col cols="12" sm="9" md="10">
-        <v-slider
-          v-model="chargingEfficiency"
-          :min="ranges.chargingEfficiency.min"
-          :max="ranges.chargingEfficiency.max"
-          :step="ranges.chargingEfficiency.step"
-          label="Charging Efficiency (%)"
-          thumb-label="always"
-          density="compact"
-          hide-details
-          class="my-0"
-        />
-      </v-col>
-      <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
-        <v-text-field
-          v-model.number="chargingEfficiency"
-          label="%"
-          type="number"
-          density="compact"
-          hide-details
-          class="num-input my-0"
-        />
-      </v-col>
-    </v-row>
+      <!-- Charging efficiency -->
+      <v-expansion-panel>
+        <template #title>
+          <div class="panel-title">
+            <span>Charging Efficiency (%)</span>
+            <v-chip size="small" color="primary" variant="tonal">
+              {{
+                fmtByStep(chargingEfficiency, ranges.chargingEfficiency.step)
+              }}%
+            </v-chip>
+          </div>
+        </template>
+        <template #text>
+          <v-row class="compact-row" align="center">
+            <v-col cols="12" sm="9" md="10">
+              <v-slider
+                v-model="chargingEfficiency"
+                :min="ranges.chargingEfficiency.min"
+                :max="ranges.chargingEfficiency.max"
+                :step="ranges.chargingEfficiency.step"
+                thumb-label="always"
+                density="compact"
+                hide-details
+                class="my-0"
+              />
+            </v-col>
+            <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
+              <v-text-field
+                v-model.number="chargingEfficiency"
+                label="%"
+                type="number"
+                density="compact"
+                hide-details
+                class="num-input my-0"
+              />
+            </v-col>
+          </v-row>
+        </template>
+      </v-expansion-panel>
 
-    <!-- New "miles to go" + table -->
-    <v-divider class="my-4"></v-divider>
-
-    <!-- Miles to Go -->
-    <v-row class="compact-row" align="center" justify="center">
-      <v-col cols="12" sm="9" md="10">
-        <v-slider
-          v-model="milesToGo"
-          :min="ranges.milesToGo.min"
-          :max="ranges.milesToGo.max"
-          :step="ranges.milesToGo.step"
-          label="Miles to Go"
-          thumb-label="always"
-          density="compact"
-          hide-details
-          class="my-0"
-        />
-      </v-col>
-      <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
-        <v-text-field
-          v-model.number="milesToGo"
-          label="mi"
-          type="number"
-          density="compact"
-          hide-details
-          class="num-input my-0"
-        />
-      </v-col>
-    </v-row>
+      <!-- Miles to Go -->
+      <v-expansion-panel>
+        <template #title>
+          <div class="panel-title">
+            <span>Miles to Go</span>
+            <v-chip size="small" color="primary" variant="tonal">
+              {{ fmtByStep(milesToGo, ranges.milesToGo.step) }}
+            </v-chip>
+          </div>
+        </template>
+        <template #text>
+          <v-row class="compact-row" align="center" justify="center">
+            <v-col cols="12" sm="9" md="10">
+              <v-slider
+                v-model="milesToGo"
+                :min="ranges.milesToGo.min"
+                :max="ranges.milesToGo.max"
+                :step="ranges.milesToGo.step"
+                thumb-label="always"
+                density="compact"
+                hide-details
+                class="my-0"
+              />
+            </v-col>
+            <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
+              <v-text-field
+                v-model.number="milesToGo"
+                label="mi"
+                type="number"
+                density="compact"
+                hide-details
+                class="num-input my-0"
+              />
+            </v-col>
+          </v-row>
+        </template>
+      </v-expansion-panel>
+    </v-expansion-panels>
 
     <!-- Price comparison table -->
-    <v-card color="grey-darken-4" class="pa-6 mt-6" elevation="8">
+    <v-card color="grey-darken-4" class="pa-6 mt-2" elevation="8">
       <v-row justify="center">
         <v-col cols="12" class="text-center">
           <h2 class="text-h5 text-white">
@@ -352,56 +459,48 @@ function resetRangesToDefaults() {
       </v-row>
 
       <v-row>
-        <!-- Electric -->
         <v-col cols="6" class="text-center">
           <h3 class="text-h6 text-blue-lighten-2">Fully Electric</h3>
-          <div class="text-h4 text-white">${{ costElectric.toFixed(2) }}</div>
+          <div class="text-h4" :class="amountClass('electric')">
+            ${{ costElectric.toFixed(2) }}
+          </div>
         </v-col>
-
-        <!-- Gas -->
         <v-col cols="6" class="text-center">
           <h3 class="text-h6 text-red-lighten-2">Fully Gas</h3>
-          <div class="text-h4 text-white">${{ costGas.toFixed(2) }}</div>
+          <div class="text-h4" :class="amountClass('gas')">
+            ${{ costGas.toFixed(2) }}
+          </div>
         </v-col>
       </v-row>
 
-      <v-row class="text-center">
-        <div v-if="costElectric < costGas" class="text-center">
-          <div>
-            It is
-            {{
-              Math.round(
-                ((costGas - costElectric) / (costGas * 1.0)) * 100 * 100
-              ) / 100
-            }}% <strong>cheaper to use electric</strong>.
-          </div>
-          <div>
-            It is
-            {{
-              Math.round(
-                ((costGas - costElectric) / (costElectric * 1.0)) * 100 * 100
-              ) / 100
-            }}% more expensive to use gas.
-          </div>
-        </div>
-        <div v-else class="text-center">
-          <div>
-            It is
-            {{
-              Math.round(
-                ((costElectric - costGas) / (costElectric * 1.0)) * 100 * 100
-              ) / 100
-            }}% <strong>cheaper to use GAS.</strong>
-          </div>
-          <div>
-            It is
-            {{
-              Math.round(
-                ((costElectric - costGas) / (costGas * 1.0)) * 100 * 100
-              ) / 100
-            }}% more expensive to use electric.
-          </div>
-        </div>
+      <!-- Centered better/worse block -->
+      <v-row justify="center" class="mt-4">
+        <v-col
+          cols="12"
+          md="8"
+          class="d-flex flex-column align-center text-center gap-2"
+        >
+          <template v-if="isElectricCheaper">
+            <div>
+              It is <strong>{{ pctElectricCheaper_vsGasCost }}%</strong> cheaper
+              to use electric.
+            </div>
+            <div>
+              It is <strong>{{ pctGasMore_vsElectricCost }}%</strong> more
+              expensive to use gas.
+            </div>
+          </template>
+          <template v-else>
+            <div>
+              It is <strong>{{ pctGasCheaper_vsElectricCost }}%</strong> cheaper
+              to use GAS.
+            </div>
+            <div>
+              It is <strong>{{ pctElectricMore_vsGasCost }}%</strong> more
+              expensive to use electric.
+            </div>
+          </template>
+        </v-col>
       </v-row>
     </v-card>
 
@@ -577,15 +676,17 @@ function resetRangesToDefaults() {
             variant="text"
             density="comfortable"
             @click="resetRangesToDefaults"
-            >Reset to defaults</v-btn
           >
+            Reset to defaults
+          </v-btn>
           <v-spacer />
           <v-btn
             color="primary"
             density="comfortable"
             @click="showConfigDialog = false"
-            >Close</v-btn
           >
+            Close
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -594,9 +695,19 @@ function resetRangesToDefaults() {
 
 <style scoped>
 .compact-row {
-  margin-bottom: 8px; /* tighten vertical spacing between rows */
+  margin-bottom: 8px;
 }
 .num-input {
-  max-width: 140px; /* make number fields narrower */
+  max-width: 140px;
+}
+.panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+.gap-2 {
+  gap: 8px;
 }
 </style>
