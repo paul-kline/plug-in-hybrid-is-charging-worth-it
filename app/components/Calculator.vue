@@ -6,17 +6,23 @@ type Ranges = {
   mpg: Range;
   milesPerKwh: Range;
   pricePerKwh: Range;
+  baseFee: Range; // NEW
   pricePerGallon: Range;
   chargingEfficiency: Range;
   milesToGo: Range;
 };
 
+// Nuxt auto-imports useRoute/useRouter
+const route = useRoute();
+const router = useRouter();
+
 // ---------------------------
-// Slider values (yours)
+// Slider values
 // ---------------------------
 const mpg = ref(33.3);
 const milesPerKwh = ref(3.0);
 const pricePerKwh = ref(0.4);
+const baseFee = ref(0.0); // per-session/start fee ($)
 const pricePerGallon = ref(3.75);
 const chargingEfficiency = ref(90); // percent 0–100
 const milesToGo = ref(100);
@@ -28,6 +34,7 @@ const DEFAULT_RANGES: Ranges = {
   mpg: { min: 10, max: 70, step: 0.1 },
   milesPerKwh: { min: 0.5, max: 10, step: 0.1 },
   pricePerKwh: { min: 0.01, max: 2.0, step: 0.01 },
+  baseFee: { min: 0.0, max: 20.0, step: 0.01 },
   pricePerGallon: { min: 1.0, max: 10, step: 0.01 },
   chargingEfficiency: { min: 50, max: 100, step: 0.01 },
   milesToGo: { min: 1, max: 100, step: 1 },
@@ -35,7 +42,7 @@ const DEFAULT_RANGES: Ranges = {
 const ranges = ref<Ranges>({ ...DEFAULT_RANGES });
 
 // ---------------------------
-// Formatting helpers for titles
+// Formatting helpers
 // ---------------------------
 function decimalsFromStep(step: number) {
   const s = step.toString();
@@ -52,7 +59,10 @@ function fmtByStep(value: number, step: number) {
 const costElectric = computed(() => {
   if (milesPerKwh.value <= 0 || chargingEfficiency.value <= 0) return 0;
   const kwhNeeded = milesToGo.value / milesPerKwh.value;
-  return (kwhNeeded / (chargingEfficiency.value / 100.0)) * pricePerKwh.value;
+  const energyCost =
+    (kwhNeeded / (chargingEfficiency.value / 100.0)) * pricePerKwh.value;
+  const sessionFee = Math.max(0, baseFee.value); // apply once
+  return energyCost + (kwhNeeded > 0 ? sessionFee : 0);
 });
 const costGas = computed(() => {
   if (mpg.value <= 0) return 0;
@@ -71,7 +81,7 @@ function amountClass(side: "electric" | "gas") {
     : "text-white";
 }
 
-// Centered % better/worse stats (unchanged)
+// Centered % better/worse stats (kept)
 const isElectricCheaper = computed(() => costElectric.value < costGas.value);
 const pctElectricCheaper_vsGasCost = computed(
   () =>
@@ -110,6 +120,7 @@ function saveToLocalStorage() {
     mpg: mpg.value,
     milesPerKwh: milesPerKwh.value,
     pricePerKwh: pricePerKwh.value,
+    baseFee: baseFee.value,
     pricePerGallon: pricePerGallon.value,
     chargingEfficiency: chargingEfficiency.value,
     milesToGo: milesToGo.value,
@@ -128,6 +139,7 @@ function loadFromLocalStorage() {
       milesPerKwh.value = data.milesPerKwh;
     if (typeof data.pricePerKwh === "number")
       pricePerKwh.value = data.pricePerKwh;
+    if (typeof data.baseFee === "number") baseFee.value = data.baseFee;
     if (typeof data.pricePerGallon === "number")
       pricePerGallon.value = data.pricePerGallon;
     if (typeof data.chargingEfficiency === "number")
@@ -159,6 +171,7 @@ function clampAllValuesToRanges() {
   mpg.value = clamp(mpg.value, ranges.value.mpg);
   milesPerKwh.value = clamp(milesPerKwh.value, ranges.value.milesPerKwh);
   pricePerKwh.value = clamp(pricePerKwh.value, ranges.value.pricePerKwh);
+  baseFee.value = clamp(baseFee.value, ranges.value.baseFee);
   pricePerGallon.value = clamp(
     pricePerGallon.value,
     ranges.value.pricePerGallon
@@ -176,6 +189,7 @@ watch(
     mpg,
     milesPerKwh,
     pricePerKwh,
+    baseFee,
     pricePerGallon,
     chargingEfficiency,
     milesToGo,
@@ -188,13 +202,94 @@ watch(
   { deep: true }
 );
 
-// Load saved values at mount
+// ---------------------------
+// URL <-> State helpers
+// ---------------------------
+function numFromQuery(qVal: unknown): number | null {
+  if (qVal == null) return null;
+  const str = Array.isArray(qVal) ? qVal[0] : (qVal as string);
+  const n = parseFloat(str);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Load only the params that exist in the URL (others left as-is)
+function loadFromQuery() {
+  const q = route.query as Record<string, unknown>;
+
+  // simple values
+  const simpleMap: Record<string, (n: number) => void> = {
+    mpg: (n) => (mpg.value = n),
+    milesPerKwh: (n) => (milesPerKwh.value = n),
+    pricePerKwh: (n) => (pricePerKwh.value = n),
+    baseFee: (n) => (baseFee.value = n),
+    pricePerGallon: (n) => (pricePerGallon.value = n),
+    chargingEfficiency: (n) => (chargingEfficiency.value = n),
+    milesToGo: (n) => (milesToGo.value = n),
+  };
+  for (const key in simpleMap) {
+    const v = numFromQuery(q[key]);
+    if (v !== null) simpleMap[key](v);
+  }
+
+  // ranges: r_<key>_<field>
+  const rangeKeys = Object.keys(ranges.value) as (keyof Ranges)[];
+  const fields: (keyof Range)[] = ["min", "max", "step"];
+  for (const rkey of rangeKeys) {
+    for (const f of fields) {
+      const qKey = `r_${String(rkey)}_${f}`;
+      const v = numFromQuery(q[qKey]);
+      if (v !== null) {
+        (ranges.value[rkey][f] as number) = v;
+      }
+    }
+  }
+}
+
+// Build the complete query object from current state
+function buildQueryFromState(): Record<string, string> {
+  const query: Record<string, string> = {
+    mpg: fmtByStep(mpg.value, ranges.value.mpg.step),
+    milesPerKwh: fmtByStep(milesPerKwh.value, ranges.value.milesPerKwh.step),
+    pricePerKwh: fmtByStep(pricePerKwh.value, ranges.value.pricePerKwh.step),
+    baseFee: fmtByStep(baseFee.value, ranges.value.baseFee.step),
+    pricePerGallon: fmtByStep(
+      pricePerGallon.value,
+      ranges.value.pricePerGallon.step
+    ),
+    chargingEfficiency: fmtByStep(
+      chargingEfficiency.value,
+      ranges.value.chargingEfficiency.step
+    ),
+    milesToGo: fmtByStep(milesToGo.value, ranges.value.milesToGo.step),
+  };
+
+  // include ranges
+  const fields: (keyof Range)[] = ["min", "max", "step"];
+  (Object.keys(ranges.value) as (keyof Ranges)[]).forEach((k) => {
+    fields.forEach((f) => {
+      query[`r_${String(k)}_${f}`] = String(ranges.value[k][f]);
+    });
+  });
+
+  return query;
+}
+
+// Save all state to URL (updates address bar w/o reload)
+async function saveToUrl() {
+  const query = buildQueryFromState();
+  await router.replace({ query }); // overwrites existing query with our full set
+}
+
+// ---------------------------
+// Mount order: LS -> Query -> clamp
+// ---------------------------
 onMounted(() => {
   loadFromLocalStorage();
+  loadFromQuery(); // URL params override LS if present
   clampAllValuesToRanges();
 });
 
-// Dialog state (kept from before)
+// Dialog state (kept)
 const showConfigDialog = ref(false);
 function resetRangesToDefaults() {
   ranges.value = JSON.parse(JSON.stringify(DEFAULT_RANGES));
@@ -203,14 +298,23 @@ function resetRangesToDefaults() {
 
 <template>
   <v-container class="my-5">
-    <!-- Configure Ranges Button -->
-    <div class="mb-3">
+    <!-- Buttons -->
+    <div class="mb-3 d-flex align-center">
       <v-btn
         color="primary"
         density="comfortable"
         @click="showConfigDialog = true"
       >
         Configure Ranges
+      </v-btn>
+      <v-btn
+        class="ml-2"
+        color="secondary"
+        variant="tonal"
+        density="comfortable"
+        @click="saveToUrl"
+      >
+        Save to URL
       </v-btn>
     </div>
 
@@ -292,17 +396,29 @@ function resetRangesToDefaults() {
         </template>
       </v-expansion-panel>
 
-      <!-- Price per kWh -->
+      <!-- Price per kWh (+ Base Fee) -->
       <v-expansion-panel>
         <template #title>
           <div class="panel-title">
             <span>Price per kWh ($)</span>
-            <v-chip size="small" color="primary" variant="tonal">
-              {{ fmtByStep(pricePerKwh, ranges.pricePerKwh.step) }}
-            </v-chip>
+            <div class="d-flex align-center gap-2">
+              <v-chip size="small" color="primary" variant="tonal">
+                ${{ fmtByStep(pricePerKwh, ranges.pricePerKwh.step) }}/kWh
+              </v-chip>
+              <v-chip
+                v-if="baseFee > 0"
+                size="small"
+                color="secondary"
+                variant="tonal"
+                class="ml-1"
+              >
+                +${{ fmtByStep(baseFee, ranges.baseFee.step) }} fee
+              </v-chip>
+            </div>
           </div>
         </template>
         <template #text>
+          <!-- $/kWh -->
           <v-row class="compact-row" align="center">
             <v-col cols="12" sm="9" md="10">
               <v-slider
@@ -327,6 +443,33 @@ function resetRangesToDefaults() {
               />
             </v-col>
           </v-row>
+
+          <!-- Base Fee -->
+          <v-row class="compact-row" align="center">
+            <v-col cols="12" sm="9" md="10">
+              <v-slider
+                v-model="baseFee"
+                :min="ranges.baseFee.min"
+                :max="ranges.baseFee.max"
+                :step="ranges.baseFee.step"
+                label="One-time session/base fee ($)"
+                thumb-label="always"
+                density="compact"
+                hide-details
+                class="my-1"
+              />
+            </v-col>
+            <v-col cols="12" sm="3" md="2" class="d-flex justify-end">
+              <v-text-field
+                v-model.number="baseFee"
+                label="Base fee ($)"
+                type="number"
+                density="compact"
+                hide-details
+                class="num-input my-0"
+              />
+            </v-col>
+          </v-row>
         </template>
       </v-expansion-panel>
 
@@ -336,7 +479,7 @@ function resetRangesToDefaults() {
           <div class="panel-title">
             <span>Price per Gallon ($)</span>
             <v-chip size="small" color="primary" variant="tonal">
-              {{ fmtByStep(pricePerGallon, ranges.pricePerGallon.step) }}
+              ${{ fmtByStep(pricePerGallon, ranges.pricePerGallon.step) }}
             </v-chip>
           </div>
         </template>
@@ -586,6 +729,32 @@ function resetRangesToDefaults() {
             <v-col cols="4"
               ><v-text-field
                 v-model.number="ranges.pricePerKwh.step"
+                label="Step"
+                type="number"
+                density="compact"
+            /></v-col>
+          </v-row>
+
+          <!-- Base Fee ($) -->
+          <h3 class="text-subtitle-1 mb-2">Base Fee ($)</h3>
+          <v-row class="mb-2">
+            <v-col cols="4"
+              ><v-text-field
+                v-model.number="ranges.baseFee.min"
+                label="Min"
+                type="number"
+                density="compact"
+            /></v-col>
+            <v-col cols="4"
+              ><v-text-field
+                v-model.number="ranges.baseFee.max"
+                label="Max"
+                type="number"
+                density="compact"
+            /></v-col>
+            <v-col cols="4"
+              ><v-text-field
+                v-model.number="ranges.baseFee.step"
                 label="Step"
                 type="number"
                 density="compact"
